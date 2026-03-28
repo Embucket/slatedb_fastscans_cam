@@ -62,6 +62,13 @@ impl<B: BlockLike> DataBlockIterator<B> {
         }
     }
 
+    async fn next_batch(&mut self, batch_size: usize) -> Result<Vec<RowEntry>, SlateDBError> {
+        match self {
+            Self::V1(iter) => iter.next_batch(batch_size).await,
+            Self::V2(iter) => iter.next_batch(batch_size).await,
+        }
+    }
+
     fn is_empty(&self) -> bool {
         match self {
             Self::V1(iter) => iter.is_empty(),
@@ -735,6 +742,50 @@ impl RowEntryIterator for InternalSstIterator<'_> {
         Ok(None)
     }
 
+    async fn next_batch(
+        &mut self,
+        batch_size: usize,
+    ) -> Result<Vec<RowEntry>, SlateDBError> {
+        if !self.state.is_initialized() {
+            return Err(SlateDBError::IteratorNotInitialized);
+        }
+
+        // For descending, fall back to default
+        if matches!(self.options.order, IterationOrder::Descending) {
+            let mut batch = Vec::with_capacity(batch_size);
+            for _ in 0..batch_size {
+                match self.next().await? {
+                    Some(entry) => batch.push(entry),
+                    None => break,
+                }
+            }
+            return Ok(batch);
+        }
+
+        let mut batch = Vec::with_capacity(batch_size);
+        while batch.len() < batch_size && !self.state.is_finished() {
+            if let Some(iter) = self.state.current_iter.as_mut() {
+                let remaining = batch_size - batch.len();
+                let entries = iter.next_batch(remaining).await?;
+                if entries.is_empty() {
+                    self.advance_block().await?;
+                    continue;
+                }
+                for entry in entries {
+                    if self.view.contains(&entry.key) {
+                        batch.push(entry);
+                    } else if self.view.key_exceeds(&entry.key) {
+                        self.stop();
+                        break;
+                    }
+                }
+            } else {
+                self.advance_block().await?;
+            }
+        }
+        Ok(batch)
+    }
+
     async fn seek(&mut self, next_key: &[u8]) -> Result<(), SlateDBError> {
         if !self.state.is_initialized() {
             return Err(SlateDBError::IteratorNotInitialized);
@@ -894,6 +945,17 @@ impl RowEntryIterator for BloomFilterIterator<'_> {
         }
 
         self.inner.seek(next_key).await
+    }
+
+    async fn next_batch(
+        &mut self,
+        batch_size: usize,
+    ) -> Result<Vec<RowEntry>, SlateDBError> {
+        if self.is_filtered_out() {
+            self.filter.notify_finished_iteration();
+            return Ok(Vec::new());
+        }
+        self.inner.next_batch(batch_size).await
     }
 }
 
@@ -1093,6 +1155,16 @@ impl RowEntryIterator for SstIterator<'_> {
         match &mut self.delegate {
             SstIteratorDelegate::Direct(inner) => inner.seek(next_key).await,
             SstIteratorDelegate::Bloom(inner) => inner.seek(next_key).await,
+        }
+    }
+
+    async fn next_batch(
+        &mut self,
+        batch_size: usize,
+    ) -> Result<Vec<RowEntry>, SlateDBError> {
+        match &mut self.delegate {
+            SstIteratorDelegate::Direct(inner) => inner.next_batch(batch_size).await,
+            SstIteratorDelegate::Bloom(inner) => inner.next_batch(batch_size).await,
         }
     }
 }

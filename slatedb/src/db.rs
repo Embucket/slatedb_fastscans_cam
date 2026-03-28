@@ -1006,6 +1006,27 @@ impl Db {
             .map_err(Into::into)
     }
 
+    /// Create a fast batch scanner that bypasses the merge iterator stack.
+    /// This reads blocks directly from SSTs and batch-decodes entries.
+    /// Best for full scans of compacted data where global key ordering is not required.
+    pub fn scan_fast_batch(&self) -> crate::fast_scan::FastBatchScan {
+        let state = self.inner.state.read();
+        let db_state = state.state();
+        let core = db_state.core();
+        let mut ssts = std::collections::VecDeque::new();
+        // Add L0 SSTs (oldest first)
+        for sst in core.l0.iter().rev() {
+            ssts.push_back(sst.clone());
+        }
+        // Add sorted run SSTs
+        for sr in &core.compacted {
+            for sst in &sr.sst_views {
+                ssts.push_back(sst.clone());
+            }
+        }
+        crate::fast_scan::FastBatchScan::new(ssts, self.inner.table_store.clone(), 8)
+    }
+
     /// Scan all keys that share the provided prefix using the default scan options.
     ///
     /// ## Arguments

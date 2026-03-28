@@ -266,6 +266,50 @@ impl<B: BlockLike> RowEntryIterator for BlockIteratorV2<B> {
         }
     }
 
+    async fn next_batch(
+        &mut self,
+        batch_size: usize,
+    ) -> Result<Vec<RowEntry>, SlateDBError> {
+        match &mut self.inner {
+            BlockIteratorInner::Ascending(state) => {
+                let mut batch = Vec::with_capacity(batch_size.min(1024));
+                for _ in 0..batch_size {
+                    if state.is_empty() {
+                        break;
+                    }
+                    let (entry, new_offset) = state.decode_entry_at_current_offset()?;
+                    state.current_key = entry.key.clone();
+                    state.offset_in_block = new_offset;
+                    state.entries_since_restart += 1;
+                    if let Some(&next_restart_offset) =
+                        state.block.offsets().get(state.current_restart_idx + 1)
+                    {
+                        if state.offset_in_block >= next_restart_offset as usize {
+                            state.current_restart_idx += 1;
+                            state.entries_since_restart = 0;
+                        }
+                    }
+                    if state.offset_in_block >= state.block.data().len() {
+                        state.exhausted = true;
+                    }
+                    batch.push(entry);
+                }
+                Ok(batch)
+            }
+            BlockIteratorInner::Descending(_) => {
+                // Fall back to default for descending
+                let mut batch = Vec::with_capacity(batch_size);
+                for _ in 0..batch_size {
+                    match self.next().await? {
+                        Some(entry) => batch.push(entry),
+                        None => break,
+                    }
+                }
+                Ok(batch)
+            }
+        }
+    }
+
     async fn seek(&mut self, next_key: &[u8]) -> Result<(), SlateDBError> {
         match &mut self.inner {
             BlockIteratorInner::Ascending(state) => {

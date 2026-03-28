@@ -167,6 +167,19 @@ impl<T: RowEntryIterator> RowEntryIterator for MergeOperatorRequiredIterator<T> 
     async fn seek(&mut self, next_key: &[u8]) -> Result<(), SlateDBError> {
         self.delegate.seek(next_key).await
     }
+
+    async fn next_batch(
+        &mut self,
+        batch_size: usize,
+    ) -> Result<Vec<RowEntry>, SlateDBError> {
+        let batch = self.delegate.next_batch(batch_size).await?;
+        for entry in &batch {
+            if matches!(&entry.value, ValueDeletable::Merge(_)) {
+                return Err(SlateDBError::MergeOperatorMissing);
+            }
+        }
+        Ok(batch)
+    }
 }
 
 impl<T: TrackedRowEntryIterator> TrackedRowEntryIterator for MergeOperatorRequiredIterator<T> {

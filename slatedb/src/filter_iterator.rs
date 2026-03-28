@@ -48,6 +48,26 @@ impl<T: RowEntryIterator> RowEntryIterator for FilterIterator<T> {
     async fn seek(&mut self, next_key: &[u8]) -> Result<(), SlateDBError> {
         self.iterator.seek(next_key).await
     }
+
+    async fn next_batch(
+        &mut self,
+        batch_size: usize,
+    ) -> Result<Vec<RowEntry>, SlateDBError> {
+        let mut batch = Vec::with_capacity(batch_size);
+        // Get a larger batch from inner iterator, then filter
+        while batch.len() < batch_size {
+            let inner_batch = self.iterator.next_batch(batch_size - batch.len()).await?;
+            if inner_batch.is_empty() {
+                break;
+            }
+            for entry in inner_batch {
+                if (self.predicate)(&entry) {
+                    batch.push(entry);
+                }
+            }
+        }
+        Ok(batch)
+    }
 }
 
 #[cfg(test)]

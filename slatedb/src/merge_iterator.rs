@@ -191,6 +191,93 @@ impl RowEntryIterator for MergeIterator<'_> {
         Ok(Some(current_kv))
     }
 
+    async fn next_batch(
+        &mut self,
+        batch_size: usize,
+    ) -> Result<Vec<RowEntry>, SlateDBError> {
+        if !self.initialized {
+            return Err(SlateDBError::IteratorNotInitialized);
+        }
+
+        // Fast path: if only one iterator is active (heap is empty),
+        // we can pull a batch directly from it, bypassing the heap entirely.
+        if self.iterators.is_empty() {
+            if let Some(mut current) = self.current.take() {
+                // The current entry is already peeked. Start batch with it,
+                // then pull remaining directly from the iterator.
+                let first_kv = current.next_kv;
+                let entry_bytes = first_kv.key.len() as u64 + first_kv.value.len() as u64;
+                self.bytes_processed += entry_bytes;
+
+                let remaining = batch_size - 1;
+                let mut inner_batch = current.iterator.next_batch(remaining).await?;
+
+                // Track bytes for inner batch
+                for entry in &inner_batch {
+                    let eb = entry.key.len() as u64 + entry.value.len() as u64;
+                    self.bytes_processed += eb;
+                }
+
+                // Re-fill the peek buffer
+                match current.iterator.next().await? {
+                    Some(kv) => {
+                        current.next_kv = kv;
+                        self.current = Some(current);
+                    }
+                    None => {
+                        // Iterator exhausted, don't put it back
+                    }
+                }
+
+                let mut batch = Vec::with_capacity(batch_size);
+                batch.push(first_kv);
+                batch.append(&mut inner_batch);
+                return Ok(batch);
+            } else {
+                return Ok(Vec::new());
+            }
+        }
+
+        // Multi-source path: batch-drain from current iterator up to the
+        // next heap entry's key boundary, then re-merge.
+        let mut batch = Vec::with_capacity(batch_size);
+        while batch.len() < batch_size {
+            // Use the normal next() which handles dedup and heap correctly.
+            match self.next().await? {
+                Some(entry) => {
+                    batch.push(entry);
+
+                    // After advancing, if the heap is now empty (single source
+                    // remaining), switch to fast batch drain for the rest.
+                    if self.iterators.is_empty() {
+                        if let Some(mut current) = self.current.take() {
+                            let remaining = batch_size - batch.len();
+                            let mut inner_batch =
+                                current.iterator.next_batch(remaining).await?;
+                            for entry in &inner_batch {
+                                let eb = entry.key.len() as u64 + entry.value.len() as u64;
+                                self.bytes_processed += eb;
+                            }
+                            batch.append(&mut inner_batch);
+
+                            // Re-fill peek buffer
+                            match current.iterator.next().await? {
+                                Some(kv) => {
+                                    current.next_kv = kv;
+                                    self.current = Some(current);
+                                }
+                                None => {}
+                            }
+                        }
+                        break;
+                    }
+                }
+                None => break,
+            }
+        }
+        Ok(batch)
+    }
+
     async fn seek(&mut self, next_key: &[u8]) -> Result<(), SlateDBError> {
         if !self.initialized {
             return Err(SlateDBError::IteratorNotInitialized);

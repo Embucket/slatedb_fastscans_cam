@@ -84,6 +84,7 @@ mod batch_write;
 mod blob;
 mod block_iterator;
 mod block_iterator_v2;
+pub mod fast_scan;
 #[cfg(any(test, feature = "bencher"))]
 mod bytes_generator;
 mod bytes_range;

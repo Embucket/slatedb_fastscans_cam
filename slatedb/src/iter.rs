@@ -44,6 +44,22 @@ pub(crate) trait RowEntryIterator: Send + Sync {
     /// to ensure that optimizations which eagerly initialize the iterator are not
     /// lost in a refactor and instead would throw errors.
     async fn seek(&mut self, next_key: &[u8]) -> Result<(), SlateDBError>;
+
+    /// Returns up to `batch_size` entries in a single call.
+    /// Default implementation calls `next()` in a loop.
+    async fn next_batch(
+        &mut self,
+        batch_size: usize,
+    ) -> Result<Vec<RowEntry>, SlateDBError> {
+        let mut batch = Vec::with_capacity(batch_size);
+        for _ in 0..batch_size {
+            match self.next().await? {
+                Some(entry) => batch.push(entry),
+                None => break,
+            }
+        }
+        Ok(batch)
+    }
 }
 
 /// Iterator trait that tracks bytes processed for progress reporting.
@@ -83,6 +99,13 @@ impl<'a> RowEntryIterator for Box<dyn RowEntryIterator + 'a> {
     async fn seek(&mut self, next_key: &[u8]) -> Result<(), SlateDBError> {
         self.as_mut().seek(next_key).await
     }
+
+    async fn next_batch(
+        &mut self,
+        batch_size: usize,
+    ) -> Result<Vec<RowEntry>, SlateDBError> {
+        self.as_mut().next_batch(batch_size).await
+    }
 }
 
 #[async_trait]
@@ -97,6 +120,13 @@ impl<'a> RowEntryIterator for Box<dyn TrackedRowEntryIterator + 'a> {
 
     async fn seek(&mut self, next_key: &[u8]) -> Result<(), SlateDBError> {
         self.as_mut().seek(next_key).await
+    }
+
+    async fn next_batch(
+        &mut self,
+        batch_size: usize,
+    ) -> Result<Vec<RowEntry>, SlateDBError> {
+        self.as_mut().next_batch(batch_size).await
     }
 }
 

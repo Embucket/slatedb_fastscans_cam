@@ -200,6 +200,13 @@ impl RowEntryIterator for ScanIterator {
     async fn seek(&mut self, next_key: &[u8]) -> Result<(), SlateDBError> {
         self.delegate.seek(next_key).await
     }
+
+    async fn next_batch(
+        &mut self,
+        batch_size: usize,
+    ) -> Result<Vec<RowEntry>, SlateDBError> {
+        self.delegate.next_batch(batch_size).await
+    }
 }
 
 pub struct DbIterator {
@@ -304,6 +311,37 @@ impl DbIterator {
             }
             None => Ok(None),
         }
+    }
+
+    /// Get the next batch of key-value pairs, filtering out tombstones.
+    pub async fn next_batch(
+        &mut self,
+        batch_size: usize,
+    ) -> Result<Vec<KeyValue>, crate::Error> {
+        if let Some(error) = self.invalidated_error.clone() {
+            return Err(error.into());
+        }
+        let entries = match self.iter.next_batch(batch_size).await {
+            Ok(entries) => entries,
+            Err(e) => {
+                self.invalidated_error = Some(e.clone());
+                return Err(e.into());
+            }
+        };
+        let mut result = Vec::with_capacity(entries.len());
+        for entry in entries {
+            match entry.value {
+                ValueDeletable::Tombstone => continue,
+                _ => {
+                    if let Some(tracker) = &self.range_tracker {
+                        tracker.track_key(&entry.key);
+                    }
+                    self.last_key = Some(entry.key.clone());
+                    result.push(KeyValue::from(entry));
+                }
+            }
+        }
+        Ok(result)
     }
 
     pub(crate) async fn next_entry(&mut self) -> Result<Option<RowEntry>, SlateDBError> {
