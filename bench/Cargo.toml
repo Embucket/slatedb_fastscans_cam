@@ -1,0 +1,16 @@
+[workspace]
+
+[package]
+name = "slatedb-bench"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+slatedb = { path = "../slatedb" }
+tokio = { version = "1", features = ["full"] }
+bytes = "1"
+pprof = { version = "0.14", features = ["flamegraph"] }
+
+[profile.release]
+opt-level = 3
+lto = true
